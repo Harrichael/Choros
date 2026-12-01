@@ -28,7 +28,7 @@ the workspace's next land settles its own record.
 | Landing-set | One landed batch of commits from one repo. Maps 1:1 to a PR. Branch `<queue>/landing-N` on that repo's origin; N is unique across the queue. |
 | Dependency | Within a queue, in the same repo: A's commits sit on top of B's (B is part of A's base). In another repo, or in another queue: ordering only — A's PR does not open until B merges. |
 | Front | Every queued, unparked landing-set whose dependencies have all merged. Several at once is normal. |
-| Merge head | Per repo: `main` merged with every queued, unparked landing-set in that repo: what new work starts from. Branch `<queue>/merge-head` on that repo's origin. |
+| Merge head | Per repo: `main` merged with every queued, unparked landing-set in that repo: what new work starts from. Branch `<queue>/merge-head` in the sync clone, and on that repo's origin once something has been queued there. |
 | Landing | The folder `<trunk>/.choros-config/queues/<queue>/landing/landing-N/`: a small choros workspace on the landing branch, with a fork of the Claude session(s) that did the work. |
 | Sync clone | `<trunk>/.choros-config/queues/<queue>/_sync/<repo>/`: a clone owned by Choros where every engine-side rebase, merge-head build and agent run happens. User workspaces are never rewritten by the daemon. |
 | Resync agent | A headless Claude Code session per queue and repo, run in the sync clone, that resolves conflicts when you ask it to. |
@@ -376,7 +376,9 @@ Rebuilt from scratch on every land, re-sync and graph edit, in the sync clone:
    (the leaves); each contains its own ancestors.
 3. One leaf: the merge head is that leaf's tip. Several: merge them in
    ascending landing number with `git merge --no-ff`.
-4. Force-push `<queue>/merge-head` if `push.merge_head`.
+4. Force-push `<queue>/merge-head` if `push.merge_head`, unless nothing has
+   ever been queued in that repo: its merge head is then just main, and the
+   repo may be one you can only read.
 
 Merge commits made here belong to the merge head only. Their SHAs are kept in
 `queue.db` as *recorded resolutions*.

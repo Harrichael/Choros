@@ -1208,6 +1208,11 @@ impl<'q, 'h> Work<'q, 'h> {
 
         let what = format!("{}/merge-head", self.q.name);
         let git = self.git(repo);
+        // A repo with nothing queued has main for a merge head, and origin
+        // needs no copy of it: that would ask write access of a repo only
+        // read. One that just drained still has a merge head out there, to
+        // bring back to main.
+        let pushed = self.repo_state(repo)?.merge_head.as_ref().is_some_and(|m| !m.composition.sets.is_empty());
         loop {
             let composition = self.composition(repo, &main);
             if self.repo_state(repo)?.merge_head.as_ref().is_some_and(|m| m.composition == composition) {
@@ -1217,7 +1222,7 @@ impl<'q, 'h> Work<'q, 'h> {
             match self.build(repo, &main, &tips, &what)? {
                 Ok(sha) => {
                     git.run(&["update-ref", &format!("refs/heads/{what}"), &sha])?;
-                    if self.q.config.push.merge_head {
+                    if self.q.config.push.merge_head && (pushed || !composition.sets.is_empty()) {
                         git.push_force("origin", &sha, &what)?;
                     }
                     self.st.repos.get_mut(repo).unwrap().merge_head = Some(MergeHead { sha, composition });

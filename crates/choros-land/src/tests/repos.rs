@@ -51,6 +51,31 @@ fn landing_two_repos_makes_a_set_in_each() {
     assert_eq!(w.state().sets[&3].deps, [Dep::Set(2)], "only lib's sets");
 }
 
+/// A repo only read (no write access to its origin) sits in a workspace bound
+/// to the queue beside one that lands. With nothing queued in it, its merge
+/// head is main and is never pushed, so the queue moves on: the other repo's
+/// set gets its PR.
+#[test]
+fn a_repo_with_nothing_queued_pushes_no_merge_head() {
+    let w = World::new();
+    let ro = w.add_repo("ro");
+    let hook = ro.join("hooks/pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\necho 'ERROR: Write access to repository not granted.' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    choros_core::choros::create(&w.trunk, "ws", &[REPO.to_string(), "ro".to_string()], &()).unwrap();
+    let ws = w.trunk.join("ws");
+    for repo in [REPO, "ro"] {
+        crate::land::bind(&w.env(), &ws, repo, Some(QUEUE)).unwrap();
+    }
+    w.commit_in(&ws, REPO, "a.txt", "a\n");
+    w.land_plain(&ws).unwrap();
+    w.pass();
+
+    assert!(w.state().sets[&1].pr.is_some());
+    let refs = git(&ro, &["for-each-ref", "--format=%(refname)"]);
+    assert_eq!(refs, "refs/heads/main");
+}
+
 /// A set can wait on one in another repo. It can't build on it, so its base
 /// stays its own repo's main, but its PR opens only once the other merges.
 #[test]
