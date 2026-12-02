@@ -76,6 +76,35 @@ fn a_repo_with_nothing_queued_pushes_no_merge_head() {
     assert_eq!(refs, "refs/heads/main");
 }
 
+/// One repo's origin refuses its merge head. Nothing in the other repo
+/// depends on it, so that repo's set still gets its PR, and the refusal is
+/// reported for the next pass to try again.
+#[test]
+fn a_merge_head_one_repo_cannot_push_holds_up_no_other() {
+    let w = World::new();
+    w.add_repo("lib");
+    choros_core::choros::create(&w.trunk, "ws", &[REPO.to_string(), "lib".to_string()], &()).unwrap();
+    let ws = w.trunk.join("ws");
+    for repo in [REPO, "lib"] {
+        crate::land::bind(&w.env(), &ws, repo, Some(QUEUE)).unwrap();
+    }
+    w.commit_in(&ws, REPO, "a.txt", "a\n");
+    w.land_plain(&ws).unwrap();
+    let hook = w.origin.join("hooks/pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\ngrep -q merge-head && { echo refused >&2; exit 1; }\nexit 0\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    w.push_to_main("m.txt", "m\n");
+
+    w.commit_in(&ws, "lib", "l.txt", "l\n");
+    w.land_req(&LandRequest { cwd: ws.join("lib"), ..w.request(&ws, crate::land::Deps::Least) }, None).unwrap();
+    let report = w.pass();
+
+    let st = w.state();
+    let lib_set = st.sets.values().find(|s| s.repo() == "lib").unwrap();
+    assert!(lib_set.pr.is_some(), "{report:?}");
+    assert!(report.errors.iter().any(|e| e.starts_with(&format!("{REPO}: pushing"))), "{report:?}");
+}
+
 /// A set can wait on one in another repo. It can't build on it, so its base
 /// stays its own repo's main, but its PR opens only once the other merges.
 #[test]

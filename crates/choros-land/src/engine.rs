@@ -1172,11 +1172,15 @@ impl<'q, 'h> Work<'q, 'h> {
         self.publish(n).map(Some)
     }
 
-    /// Rebuild every repo's merge head whose contents changed.
-    pub fn rebuild_merge_heads(&mut self) -> Result<()> {
+    /// Rebuild every repo's merge head whose contents changed. Nothing in
+    /// one repo waits on another's merge head on origin, so a push origin
+    /// refuses is reported and tried again next pass, and the others go on.
+    fn rebuild_merge_heads(&mut self, report: &mut PassReport) -> Result<()> {
         let repos: Vec<String> = self.st.repos.keys().cloned().collect();
         for repo in repos {
-            self.rebuild_merge_head(&repo)?;
+            if let Err(e) = self.build_merge_head(&repo)? {
+                report.errors.push(format!("{repo}: pushing {}/merge-head failed: {e}", self.q.name));
+            }
         }
         Ok(())
     }
@@ -1186,6 +1190,12 @@ impl<'q, 'h> Work<'q, 'h> {
     /// of it (with what it built on), so one clash never stops the rest of
     /// the queue — or anyone landing on it.
     pub fn rebuild_merge_head(&mut self, repo: &str) -> Result<()> {
+        self.build_merge_head(repo)?
+    }
+
+    /// `rebuild_merge_head`, with a refused push apart (the inner error),
+    /// for a pass to carry on past.
+    fn build_merge_head(&mut self, repo: &str) -> Result<Result<()>> {
         // What the merge head would hold with every set in: a set parked out
         // of it is retried only once that has changed.
         let parked_out: Vec<(u32, Park)> = self
@@ -1216,17 +1226,19 @@ impl<'q, 'h> Work<'q, 'h> {
         loop {
             let composition = self.composition(repo, &main);
             if self.repo_state(repo)?.merge_head.as_ref().is_some_and(|m| m.composition == composition) {
-                return Ok(());
+                return Ok(Ok(()));
             }
             let tips: Vec<String> = composition.sets.iter().map(|(_, t)| t.clone()).collect();
             match self.build(repo, &main, &tips, &what)? {
                 Ok(sha) => {
                     git.run(&["update-ref", &format!("refs/heads/{what}"), &sha])?;
                     if self.q.config.push.merge_head && (pushed || !composition.sets.is_empty()) {
-                        git.push_force("origin", &sha, &what)?;
+                        if let Err(e) = git.push_force("origin", &sha, &what) {
+                            return Ok(Err(e));
+                        }
                     }
                     self.st.repos.get_mut(repo).unwrap().merge_head = Some(MergeHead { sha, composition });
-                    return Ok(());
+                    return Ok(Ok(()));
                 }
                 Err((i, files)) => {
                     let (n, with) = self.clash_culprit(repo, &composition, i)?;
@@ -1729,7 +1741,7 @@ impl<'q, 'h> Work<'q, 'h> {
             }
         }
 
-        self.rebuild_merge_heads()?;
+        self.rebuild_merge_heads(&mut report)?;
         let parked_out: Vec<u32> = self
             .st
             .sets
