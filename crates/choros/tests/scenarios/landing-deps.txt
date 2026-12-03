@@ -82,7 +82,7 @@ appq: re-synced landing-2, landing-3
 $ cd trunk/one/app
 
 # Waiting on nothing, landing-3 reaches the front; once its PR is open, it
-# keeps its place.
+# keeps its place unless unpublished.
 $ choros landing deps 3 none
 appq: landing-3 now waits on nothing
 appq: re-synced landing-3
@@ -94,5 +94,18 @@ appq/landing-3  front  write c
   pr:       https://github.test/pull/3
   folder:   $ROOT/trunk/.choros-config/queues/appq/landing/landing-3/app
 $ choros landing deps 3 1
-choros: landing-3 is public or finished; its dependencies are fixed
+choros: landing-3 has a PR; to change its dependencies, unpublish it (`choros landing deps 3 … --unpublish` closes the PR)
 [exit 1]
+
+# Unpublished, it closes its PR and waits on landing-2 again.
+$ choros landing deps 3 2 --unpublish
+appq: closed landing-3's PR https://github.test/pull/3; a new one opens when it may, naming it
+appq: landing-3 now waits on landing-2
+appq: re-synced landing-3
+$ choros landing show 3
+appq/landing-3  queued  write c
+  repo:     app
+  branch:   appq/landing-3
+  after:    landing-2
+  folder:   $ROOT/trunk/.choros-config/queues/appq/landing/landing-3/app
+  no PR: waits for landing-2 to merge, as stacking is off

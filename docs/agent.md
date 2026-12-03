@@ -72,6 +72,7 @@ To change an open set, such as for review fixes, work in its landing folder,
 join the set (a rewrite doesn't). `choros landing open N` resumes the
 session forked there. `choros landing path N` lists what has to merge
 before landing-N can, round by round. `choros landing deps N SET,…|none`
-replaces what landing-N waits on, until its PR opens. `choros landing log N` lists each
+replaces what landing-N waits on; once its PR is open, `--unpublish` closes
+that PR to do it, and the set's next PR names the closed one. `choros landing log N` lists each
 change made to landing-N: the land, then whatever was done on its branch
 since and who wrote it.

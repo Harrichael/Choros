@@ -12,7 +12,8 @@ The shape in one line: **everything behind the front is private, so the engine
 may rewrite it freely; everything at the front is public, so the engine only
 ever adds to it.** Most rules below fall out of that. One corollary: a set's
 place in the graph is settled before its PR opens; a public set is never moved
-behind another one.
+behind another one unless it is unpublished (`choros landing deps --unpublish`),
+which closes its PR and makes it private again.
 
 Without a queue, a repo in a workspace is in **instant mode**: landing merges
 to main straight away. With `via = "pr"`, a PR that can't merge at once
@@ -731,7 +732,7 @@ pass's errors. The extension can't read a token kept in the keychain under
 `GH_CONFIG_DIR`, so Choros passes `GH_TOKEN` from `gh auth token`.
 
 **Which PRs may be rewritten.** Without stacks, a set with a PR is public
-and only ever gains commits. With stacks, "has a PR" splits in two, both
+and only ever gains commits, until it is unpublished and has no PR. With stacks, "has a PR" splits in two, both
 worked out from the graph, never stored:
 
 - **stacked**: it has a PR and an unmerged dependency in its repo. Unlinked,
@@ -955,7 +956,12 @@ change a workspace's binding, drop a set. Edits are validated (acyclic, through 
 same-repo cross-queue edges; public sets cannot gain deps) and trigger a
 re-sync and merge-head rebuild, conflicts parked as usual.
 `choros landing deps N SET,…|none` makes the same edit without the TUI,
-replacing the set's whole list.
+replacing the set's whole list. With `--unpublish` it also takes a public
+set: its PR is closed and the set is private again, rebuilt on its new
+dependencies, and its next PR names the closed one. A set that had main
+or other merges pushed onto it is rebuilt as one commit of its whole
+change, as any replay of merges is. Not while a set with a
+PR waits on it, as that PR is built on it: unpublish from the top down.
 
 `choros queue drop <set>` removes a queued set (its dependents re-sync without
 it). Its commits go back to the workspace that landed them: otherwise that

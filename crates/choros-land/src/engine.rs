@@ -1324,11 +1324,15 @@ impl<'q, 'h> Work<'q, 'h> {
             return Ok(());
         }
         let main = self.main_branch(set.repo())?;
-        let body = match &set.body {
+        let mut body = match &set.body {
             Some(b) => b.clone(),
             // A nicety: if GitHub can't say, the PR still opens.
             None => forge.pr_template(git.dir()).ok().flatten().unwrap_or_default(),
         };
+        if !set.replaces.is_empty() {
+            let prs: Vec<String> = set.replaces.iter().map(|p| format!("#{p}")).collect();
+            body = format!("Replaces {}, closed to change what this waits on.\n\n{body}", prs.join(", "));
+        }
         let pr = forge.create_pr(
             git.dir(),
             &PrRequest {

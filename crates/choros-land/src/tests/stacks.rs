@@ -746,3 +746,31 @@ fn a_set_without_a_pr_says_why() {
     u.pass();
     assert_eq!(waiting(&u, 2), Some(Waiting::NotOnBelowTip { on: 1 }));
 }
+
+/// The top of a stack is unpublished to wait on less: its PR closes, it is
+/// replayed without what it no longer waits on, and its next PR names the
+/// closed one. One a PR still sits on can't be, as that PR is built on it.
+#[test]
+fn unpublishing_the_top_of_a_stack_lets_its_deps_change() {
+    let w = World::new();
+    w.stack(5);
+    w.line(3);
+    let (one, two, three) = (w.pr(1), w.pr(2), w.pr(3));
+
+    let refused = crate::admin::set_deps(&w.env(), &w.queue(), 2, vec![Dep::Set(1)], true).unwrap_err();
+    assert_eq!(refused.to_string(), "landing-3 has a PR and waits on landing-2; unpublish it first");
+    assert!(crate::admin::set_deps(&w.env(), &w.queue(), 3, vec![Dep::Set(2)], true).is_err(), "a change that changes nothing");
+    crate::admin::set_deps(&w.env(), &w.queue(), 3, vec![Dep::Set(1)], true).unwrap();
+
+    let st = w.state();
+    assert_eq!(w.forge.pr_state(&w.origin, three).unwrap(), PrState::Closed);
+    assert!(st.sets[&3].pr.is_none());
+    assert_eq!(w.file_at(&st.sets[&3].tip, "f2.txt"), None);
+    assert_eq!(w.file_at(&st.sets[&3].tip, "f3.txt").as_deref(), Some("3\n"));
+    assert_eq!(w.forge.stack_of(one), Some(vec![one, two]));
+
+    w.forge.merge(one, MergeMethod::Merge);
+    w.pass();
+    let (_, body, _) = w.forge.pr_text(w.pr(3));
+    assert!(body.starts_with(&format!("Replaces #{three}")), "{body}");
+}

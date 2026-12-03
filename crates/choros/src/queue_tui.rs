@@ -167,7 +167,7 @@ pub fn run(trunk: &Path, name: Option<&str>, offered: &[String], env: &Env) -> R
                         let mut deps: Vec<Dep> = chosen.into_iter().map(|i| Dep::Set(others[i].n)).collect();
                         // Cross-queue edges are kept; this picker only shows this queue.
                         deps.extend(st.sets[&n].deps.iter().filter(|d| matches!(d, Dep::Cross { .. })).cloned());
-                        match admin::set_deps(env, &q, n, deps) {
+                        match admin::set_deps(env, &q, n, deps, false) {
                             Ok(_) => format!("landing-{n}'s dependencies updated"),
                             Err(e) => format!("error: {e}"),
                         }

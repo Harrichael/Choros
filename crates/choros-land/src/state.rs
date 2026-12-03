@@ -487,6 +487,10 @@ pub struct LandingSet {
     /// `None` only for a set no pass has seen since changes began to be kept.
     #[serde(default)]
     pub change: Option<Change>,
+    /// PRs it had before it was unpublished; its next PR names them, so
+    /// their reviews aren't lost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<u64>,
 }
 
 /// A set's change as someone last left it, by a land or by a push to its

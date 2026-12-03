@@ -1422,6 +1422,7 @@ fn new_set(
         lines_only: Vec::new(),
         pending: None,
         change: None,
+        replaces: Vec::new(),
     };
     set.changed(ChangeBy::Landed, Vec::new());
     set

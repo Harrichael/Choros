@@ -935,7 +935,7 @@ fn print_report(name: &str, r: &PassReport) {
 }
 
 const LANDING_USAGE: &str = "choros landing show N [--queue Q] | landing open N [--queue Q] [--session ID] \
-     | landing path N [--queue Q] | landing log N [--queue Q] | landing deps N SET,…|none [--queue Q]";
+     | landing path N [--queue Q] | landing log N [--queue Q] | landing deps N SET,…|none [--unpublish] [--queue Q]";
 
 pub fn run_landing(args: Vec<String>) -> Result<()> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -948,9 +948,15 @@ pub fn run_landing(args: Vec<String>) -> Result<()> {
     let trunk = trunk_here()?;
     let mut queue = None;
     let mut session = None;
+    let mut unpublish = false;
     let mut i = 0;
     while i < rest.len() {
         match rest[i] {
+            "--unpublish" if deps.is_some() => {
+                unpublish = true;
+                i += 1;
+                continue;
+            }
             "--queue" => queue = rest.get(i + 1).map(|s| s.to_string()),
             "--session" if open => session = rest.get(i + 1).map(|s| s.to_string()),
             other => return Err(eyre!("unknown option {other}")),
@@ -973,7 +979,11 @@ pub fn run_landing(args: Vec<String>) -> Result<()> {
     let q = Queue::open(&trunk, &queue)?;
     if let Some(deps) = deps {
         let tools = Tools::for_trunk(&trunk);
-        let report = admin::set_deps(&tools.env(), &q, n, deps)?;
+        let pr = q.read_state()?.sets.get(&n).and_then(|s| s.pr.clone());
+        let report = admin::set_deps(&tools.env(), &q, n, deps, unpublish)?;
+        if let Some(pr) = pr {
+            println!("{queue}: closed landing-{n}'s PR {}; a new one opens when it may, naming it", pr.url);
+        }
         let names: Vec<String> = q.read_state()?.sets[&n]
             .deps
             .iter()
