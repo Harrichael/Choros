@@ -1,6 +1,7 @@
 //! Operations you run on a queue by hand: settle its parked conflicts, drop
 //! a set, reconcile it with origin, open a landing's session.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use color_eyre::eyre::{Result, eyre};
@@ -8,7 +9,7 @@ use color_eyre::eyre::{Result, eyre};
 use crate::engine::{Handler, Env, PassReport, Work};
 use crate::graph;
 use crate::queue::Queue;
-use crate::state::{Dep, ParkOp, SetStatus};
+use crate::state::{Dep, ParkOp, QueueState, SetStatus};
 use crate::workspace::{self, Returned};
 
 /// One pass now, in the foreground. With a handler, parked conflicts are
@@ -255,6 +256,15 @@ pub fn landing_session(q: &Queue, n: u32, session: Option<&str>) -> Result<(Path
 /// Replace a private set's dependencies. Public sets cannot gain any: their
 /// place was settled before their PR opened.
 pub fn set_deps(env: &Env, q: &Queue, n: u32, deps: Vec<Dep>) -> Result<PassReport> {
+    let mut deps: Vec<Dep> = deps
+        .into_iter()
+        .map(|d| match d {
+            Dep::Cross { queue, n } if queue == q.name => Dep::Set(n),
+            d => d,
+        })
+        .collect();
+    deps.sort();
+    deps.dedup();
     let mut work = Work::begin(q, env.agent, None, true)?.unwrap();
     let set = work
         .st
@@ -274,18 +284,50 @@ pub fn set_deps(env: &Env, q: &Queue, n: u32, deps: Vec<Dep>) -> Result<PassRepo
             }
             Dep::Cross { queue, n: m } => {
                 let other = Queue::open(&q.trunk, queue)?;
-                if !other.read_state()?.sets.contains_key(m) {
-                    return Err(eyre!("{queue} has no landing-{m}"));
+                if !other.read_state()?.sets.get(m).is_some_and(|s| s.is_open()) {
+                    return Err(eyre!("{queue}/landing-{m} is not queued"));
                 }
             }
         }
     }
     let previous = std::mem::replace(&mut work.st.sets.get_mut(&n).unwrap().deps, deps);
-    if graph::has_cycle(&work.st) {
+    if graph::has_cycle(&work.st) || waits_on_itself_across_queues(q, &work.st, n)? {
         work.st.sets.get_mut(&n).unwrap().deps = previous;
         return Err(eyre!("that would make a dependency cycle"));
     }
     let report = work.pass(env.forge);
     work.save()?;
     report
+}
+
+/// Whether landing-`n` of `q` ends up waiting on itself through other
+/// queues' sets. `graph::has_cycle` sees one queue only, and a loop through
+/// another would leave every set in it waiting for good, with no error.
+fn waits_on_itself_across_queues(q: &Queue, st: &QueueState, n: u32) -> Result<bool> {
+    let mut states: BTreeMap<String, QueueState> = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<(String, u32)> = vec![(q.name.clone(), n)];
+    while let Some((queue, m)) = stack.pop() {
+        if !seen.insert((queue.clone(), m)) {
+            continue;
+        }
+        if queue != q.name && !states.contains_key(&queue) {
+            states.insert(queue.clone(), Queue::open(&q.trunk, &queue)?.read_state()?);
+        }
+        let state = if queue == q.name { st } else { &states[&queue] };
+        let Some(set) = state.sets.get(&m).filter(|s| s.is_open()) else {
+            continue;
+        };
+        for d in &set.deps {
+            let next = match d {
+                Dep::Set(k) => (queue.clone(), *k),
+                Dep::Cross { queue, n: k } => (queue.clone(), *k),
+            };
+            if next == (q.name.clone(), n) {
+                return Ok(true);
+            }
+            stack.push(next);
+        }
+    }
+    Ok(false)
 }

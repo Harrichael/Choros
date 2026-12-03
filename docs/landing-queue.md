@@ -144,7 +144,7 @@ choros land archive  [--deps SET,...|none|HEAD | -i] [--force] [--title T] [--bo
 **Scope.** Inside a repo: that repo. At the workspace root: every repo with
 unlanded commits, each as its own landing-set with its own number. Repos
 landed together are not linked; a dependency across repos is added by hand
-(`--deps` or `-i`, or the queue TUI). A new set depends on the queued sets
+(`--deps` or `-i`, `choros landing deps`, or the queue TUI). A new set depends on the queued sets
 of its own repo its commits need (*Plain land*). Multiple queues are locked
 one at a time in name order.
 
@@ -951,9 +951,11 @@ current merge head, in place, and update `base`. Explicit only.
 
 `choros queue -i [NAME]`: the graph as a list of landing-sets with deps, state and
 PR. Edit deps of *private* sets (add, remove, cross-queue ordering edges),
-change a workspace's binding, drop a set. Edits are validated (acyclic; no
+change a workspace's binding, drop a set. Edits are validated (acyclic, through other queues too; no
 same-repo cross-queue edges; public sets cannot gain deps) and trigger a
 re-sync and merge-head rebuild, conflicts parked as usual.
+`choros landing deps N SET,…|none` makes the same edit without the TUI,
+replacing the set's whole list.
 
 `choros queue drop <set>` removes a queued set (its dependents re-sync without
 it). Its commits go back to the workspace that landed them: otherwise that

@@ -123,6 +123,9 @@ INSIDE A WORKSPACE
     choros landing log N [--queue Q]
                                     each change made to landing-N, by a land or on its branch
                                     and who wrote it, and how often the queue has moved it
+    choros landing deps N SET,…|none [--queue Q]
+                                    replace what landing-N waits on (QUEUE/N for another
+                                    queue's set); only before its PR opens
 
 QUEUES (anywhere in a trunk; narrowed to where you are)
     choros status [--prompt|--all] [--json]

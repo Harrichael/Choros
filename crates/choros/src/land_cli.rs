@@ -935,12 +935,13 @@ fn print_report(name: &str, r: &PassReport) {
 }
 
 const LANDING_USAGE: &str = "choros landing show N [--queue Q] | landing open N [--queue Q] [--session ID] \
-     | landing path N [--queue Q] | landing log N [--queue Q]";
+     | landing path N [--queue Q] | landing log N [--queue Q] | landing deps N SET,…|none [--queue Q]";
 
 pub fn run_landing(args: Vec<String>) -> Result<()> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (verb, n, rest) = match a.as_slice() {
-        [verb @ ("show" | "open" | "path" | "log"), n, rest @ ..] => (*verb, set_number(n)?, rest),
+    let (verb, n, deps, rest) = match a.as_slice() {
+        [verb @ ("show" | "open" | "path" | "log"), n, rest @ ..] => (*verb, set_number(n)?, None, rest),
+        ["deps", n, deps, rest @ ..] if !deps.is_empty() && !deps.starts_with("--") => ("deps", set_number(n)?, Some(parse_deps(deps)?), rest),
         _ => usage(LANDING_USAGE),
     };
     let open = verb == "open";
@@ -970,6 +971,24 @@ pub fn run_landing(args: Vec<String>) -> Result<()> {
         _ => {}
     }
     let q = Queue::open(&trunk, &queue)?;
+    if let Some(deps) = deps {
+        let tools = Tools::for_trunk(&trunk);
+        let report = admin::set_deps(&tools.env(), &q, n, deps)?;
+        let names: Vec<String> = q.read_state()?.sets[&n]
+            .deps
+            .iter()
+            .map(|d| match d {
+                Dep::Set(m) => format!("landing-{m}"),
+                Dep::Cross { queue, n } => format!("{queue}/landing-{n}"),
+            })
+            .collect();
+        match names.as_slice() {
+            [] => println!("{queue}: landing-{n} now waits on nothing"),
+            _ => println!("{queue}: landing-{n} now waits on {}", names.join(", ")),
+        }
+        print_report(&queue, &report);
+        return Ok(());
+    }
     let (dir, fork) = admin::landing_session(&q, n, session.as_deref())?;
     let mut cmd = Command::new("claude");
     cmd.current_dir(&dir);

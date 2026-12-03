@@ -1,0 +1,98 @@
+# `choros landing deps N` replaces what a private set waits on, as the
+# queue TUI does, so an agent with no terminal can change it in place
+# instead of dropping and landing it again.
+
+$ choros work one app
+$ROOT/trunk/one/app
+mkdir $ROOT/trunk/one
+cloning app…
+copying agent templates…
+$ cd trunk/one/app
+$ choros repo bind app appq
+app now lands into appq
+$ echo a > a.txt && git add a.txt && git commit -qm "write a"
+$ choros land continue
+app → appq/landing-1, at the front: https://github.test/pull/1
+    landing: $ROOT/trunk/.choros-config/queues/appq/landing/landing-1
+$ echo b > b.txt && git add b.txt && git commit -qm "write b"
+$ choros land continue --deps none
+app → appq/landing-2, queued
+    landing: $ROOT/trunk/.choros-config/queues/appq/landing/landing-2
+    appq/landing-1 is still open; to change it, work in its landing folder (`choros landing open 1 --queue appq`)
+$ echo c > c.txt && git add c.txt && git commit -qm "write c"
+$ choros land continue --deps 1
+app → appq/landing-3, queued
+    landing: $ROOT/trunk/.choros-config/queues/appq/landing/landing-3
+    appq/landing-1 is still open; to change it, work in its landing folder (`choros landing open 1 --queue appq`)
+    appq/landing-2 is still open; to change it, work in its landing folder (`choros landing open 2 --queue appq`)
+$ choros landing show 3
+appq/landing-3  queued  write c
+  repo:     app
+  branch:   appq/landing-3
+  after:    landing-2
+  folder:   $ROOT/trunk/.choros-config/queues/appq/landing/landing-3/app
+  no PR: waits for landing-2 to merge, as stacking is off
+
+# An edit that would loop, or name a set not queued, is refused.
+$ choros landing deps 2 3
+choros: that would make a dependency cycle
+[exit 1]
+$ choros landing deps 2 9
+choros: landing-9 is not queued
+[exit 1]
+
+# Another queue's set is named QUEUE/N, and a loop through it is refused
+# too: both sides would wait for good. This queue's own name means one of
+# its own sets.
+$ cd trunk
+$ choros queue new otherq
+created queue otherq; bind a workspace's repos with `choros repo bind REPO otherq`
+$ choros work three app
+$ROOT/trunk/three/app
+mkdir $ROOT/trunk/three
+cloning app…
+copying agent templates…
+$ cd trunk/three/app
+$ choros repo bind app otherq
+app now lands into otherq
+$ echo e > e.txt && git add e.txt && git commit -qm "write e"
+$ choros land continue
+app → otherq/landing-1, at the front: https://github.test/pull/2
+    landing: $ROOT/trunk/.choros-config/queues/otherq/landing/landing-1
+$ echo f > f.txt && git add f.txt && git commit -qm "write f"
+$ choros land continue
+app → otherq/landing-2, queued
+    landing: $ROOT/trunk/.choros-config/queues/otherq/landing/landing-2
+    otherq/landing-1 is still open; to change it, work in its landing folder (`choros landing open 1 --queue otherq`)
+$ choros landing deps 2 otherq/2 --queue appq
+appq: landing-2 now waits on otherq/landing-2
+appq: re-synced landing-2, landing-3
+$ choros landing deps 2 appq/2 --queue otherq
+choros: that would make a dependency cycle
+[exit 1]
+$ choros landing deps 2 appq/2,1,1 --queue appq
+choros: landing-2 cannot depend on itself
+[exit 1]
+$ choros landing deps 2 otherq/9 --queue appq
+choros: otherq/landing-9 is not queued
+[exit 1]
+$ choros landing deps 2 1,landing-1 --queue appq
+appq: landing-2 now waits on landing-1
+appq: re-synced landing-2, landing-3
+$ cd trunk/one/app
+
+# Waiting on nothing, landing-3 reaches the front; once its PR is open, it
+# keeps its place.
+$ choros landing deps 3 none
+appq: landing-3 now waits on nothing
+appq: re-synced landing-3
+appq: opened PRs for landing-3
+$ choros landing show 3
+appq/landing-3  front  write c
+  repo:     app
+  branch:   appq/landing-3
+  pr:       https://github.test/pull/3
+  folder:   $ROOT/trunk/.choros-config/queues/appq/landing/landing-3/app
+$ choros landing deps 3 1
+choros: landing-3 is public or finished; its dependencies are fixed
+[exit 1]
