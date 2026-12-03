@@ -253,9 +253,11 @@ pub fn landing_session(q: &Queue, n: u32, session: Option<&str>) -> Result<(Path
     Ok((dir, fork))
 }
 
-/// Replace a private set's dependencies. Public sets cannot gain any: their
-/// place was settled before their PR opened.
-pub fn set_deps(env: &Env, q: &Queue, n: u32, deps: Vec<Dep>) -> Result<PassReport> {
+/// Replace a private set's dependencies. A set with a PR had its place
+/// settled before the PR opened, so it must be unpublished to change them:
+/// its PR is closed, and a new one opens when it may again. Not while
+/// another set's PR is built on it.
+pub fn set_deps(env: &Env, q: &Queue, n: u32, deps: Vec<Dep>, unpublish: bool) -> Result<PassReport> {
     let mut deps: Vec<Dep> = deps
         .into_iter()
         .map(|d| match d {
@@ -271,8 +273,38 @@ pub fn set_deps(env: &Env, q: &Queue, n: u32, deps: Vec<Dep>) -> Result<PassRepo
         .sets
         .get(&n)
         .ok_or_else(|| eyre!("no landing-{n} in {}", q.name))?;
-    if !set.is_open() || set.pr.is_some() {
-        return Err(eyre!("landing-{n} is public or finished; its dependencies are fixed"));
+    if !set.is_open() {
+        return Err(eyre!("landing-{n} is {}; its dependencies are fixed", set.status));
+    }
+    if set.pr.is_some() {
+        if !unpublish {
+            return Err(eyre!("landing-{n} has a PR; to change its dependencies, unpublish it (`choros landing deps {n} … --unpublish` closes the PR)"));
+        }
+        // A closed PR still counts: reopened, it is built on this set again.
+        let public_after: Vec<String> = work
+            .st
+            .sets
+            .values()
+            .filter(|s| matches!(s.status, SetStatus::Queued | SetStatus::Closed) && s.pr.is_some() && s.deps.contains(&Dep::Set(n)))
+            .map(|s| format!("landing-{}", s.n))
+            .collect();
+        if !public_after.is_empty() {
+            return Err(eyre!("{} has a PR and waits on landing-{n}; unpublish it first", public_after.join(", ")));
+        }
+        let open_deps: Vec<Dep> = work.st.sets[&n]
+            .deps
+            .iter()
+            .filter(|d| match d {
+                Dep::Set(m) => work.st.sets.get(m).is_some_and(|s| s.is_open()),
+                Dep::Cross { .. } => true,
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut open_deps = open_deps;
+        open_deps.sort();
+        if open_deps == deps {
+            return Err(eyre!("landing-{n} already waits on just that; unpublishing would only close its PR and open another"));
+        }
     }
     for d in &deps {
         match d {
@@ -294,6 +326,26 @@ pub fn set_deps(env: &Env, q: &Queue, n: u32, deps: Vec<Dep>) -> Result<PassRepo
     if graph::has_cycle(&work.st) || waits_on_itself_across_queues(q, &work.st, n)? {
         work.st.sets.get_mut(&n).unwrap().deps = previous;
         return Err(eyre!("that would make a dependency cycle"));
+    }
+    if let Some(pr) = work.st.sets[&n].pr.clone() {
+        // As GitHub has it now, as drop_set does: a PR in a stack can't close alone.
+        work.observe_stacks(env.forge)?;
+        let dir = work.git(work.st.sets[&n].repo()).dir().to_path_buf();
+        if let Some(stack) = work.st.sets[&n].stack {
+            env.forge.unstack(&dir, stack)?;
+            for s in work.st.sets.values_mut().filter(|s| s.stack == Some(stack)) {
+                s.stack = None;
+            }
+        }
+        env.forge.close_pr(&dir, pr.number, "Unpublished by choros to change what it waits on; it comes back as a new PR that names this one.")?;
+        let set = work.st.sets.get_mut(&n).unwrap();
+        set.pr = None;
+        set.review = None;
+        set.pr_base = None;
+        set.replaces.push(pr.number);
+        // Saved before the pass, which may run for minutes: state left
+        // naming the closed PR would mark the set closed and hold up its line.
+        work.save()?;
     }
     let report = work.pass(env.forge);
     work.save()?;
