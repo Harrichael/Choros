@@ -740,9 +740,10 @@ worked out from the graph, never stored:
   tip and force-pushed with a lease. Linked, it is left for GitHub to move
   (*When the set below moves*). A merge of the set below pushed onto it
   (GitHub's "Update branch" button) is taken as Rebase stack would be: the
-  set's base becomes that set's tip. A set holding merges is replayed as
-  one commit of its whole change, so what a merge settled or added is
-  kept. Any other merge commit pushed onto it (main's, say) parks it
+  set's base becomes that set's tip. Merges that only brought something in
+  are left out of a replay, so the set keeps its own commits; one holding
+  a merge that settled a conflict or added work is replayed as one commit
+  of its whole change, so that is kept. Any other merge commit pushed onto it (main's, say) parks it
   (`pushed-merge`), as on a private set, and status gives the push that
   takes the merge back off; so the landing folder's `CLAUDE.md` says
   `git pull --rebase`;
@@ -958,9 +959,7 @@ re-sync and merge-head rebuild, conflicts parked as usual.
 `choros landing deps N SET,…|none` makes the same edit without the TUI,
 replacing the set's whole list. With `--unpublish` it also takes a public
 set: its PR is closed and the set is private again, rebuilt on its new
-dependencies, and its next PR names the closed one. A set that had main
-or other merges pushed onto it is rebuilt as one commit of its whole
-change, as any replay of merges is. Not while a set with a
+dependencies, and its next PR names the closed one. Not while a set with a
 PR waits on it, as that PR is built on it: unpublish from the top down.
 
 `choros queue drop <set>` removes a queued set (its dependents re-sync without

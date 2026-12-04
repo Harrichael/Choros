@@ -486,9 +486,10 @@ fn main_merged_into_a_public_set_by_hand_clears_its_park() {
     assert!(!crate::graph::blocked(&st, 2));
 }
 
-/// A set with main merged into it, replayed (as a dropped set's work is):
-/// the one commit it becomes holds its own work, not main's. Taken as its
-/// own, main's change would come back after main reverted it.
+/// A set with main merged into it and work added in the merge, replayed (as
+/// a dropped set's work is): the one commit it becomes holds its own work,
+/// not main's. Taken as its own, main's change would come back after main
+/// reverted it.
 #[test]
 fn a_squashed_replay_leaves_out_what_merges_brought() {
     let w = World::new();
@@ -507,13 +508,113 @@ fn a_squashed_replay_leaves_out_what_merges_brought() {
     git(&repo, &["checkout", "--quiet", "main"]);
     commit("m.txt", "main's\n");
     git(&repo, &["checkout", "--quiet", "set"]);
-    git(&repo, &["merge", "--quiet", "--no-edit", "main"]);
+    git(&repo, &["merge", "--quiet", "--no-commit", "main"]);
+    std::fs::write(repo.join("extra.txt"), "added in the merge\n").unwrap();
+    git(&repo, &["add", "extra.txt"]);
+    git(&repo, &["commit", "--quiet", "--no-edit"]);
     let tip = git(&repo, &["rev-parse", "HEAD"]);
 
     let picks = crate::git::Git::new(&repo).replayable(&base, &tip, "the set").unwrap();
     assert_eq!(picks.len(), 1);
     let changed = git(&repo, &["diff-tree", "--no-commit-id", "--name-only", "-r", &picks[0]]);
-    assert_eq!(changed, "own.txt");
+    assert_eq!(changed, "extra.txt\nown.txt");
+}
+
+/// A set built on the set below, which was then rewritten and merged into
+/// it again. The old copies of the set below's commits aren't grown from
+/// its new base, so they aren't taken as this set's own: it is one commit
+/// of its own work.
+#[test]
+fn a_replay_past_a_rewritten_set_below_keeps_none_of_its_old_commits() {
+    let w = World::new();
+    let repo = w.trunk.join("below");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "-b", "main"]);
+    let commit = |file: &str, content: &str| {
+        std::fs::write(repo.join(file), content).unwrap();
+        git(&repo, &["add", file]);
+        git(&repo, &["commit", "--quiet", "-m", file]);
+    };
+    commit("README", "app\n");
+    git(&repo, &["checkout", "--quiet", "-b", "below"]);
+    commit("b.txt", "b\n");
+    commit("f.txt", "f\n");
+    git(&repo, &["checkout", "--quiet", "-b", "set"]);
+    commit("a.txt", "a\n");
+    git(&repo, &["checkout", "--quiet", "-b", "rewritten", "main"]);
+    commit("b.txt", "b\n");
+    commit("f.txt", "f\n");
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["checkout", "--quiet", "set"]);
+    git(&repo, &["merge", "--quiet", "--no-edit", "rewritten"]);
+    let tip = git(&repo, &["rev-parse", "HEAD"]);
+
+    let picks = crate::git::Git::new(&repo).replayable(&base, &tip, "the set").unwrap();
+    assert_eq!(picks.len(), 1);
+    let changed = git(&repo, &["diff-tree", "--no-commit-id", "--name-only", "-r", &picks[0]]);
+    assert_eq!(changed, "a.txt");
+}
+
+/// A fix made in the landing folder while another was pushed, joined by a
+/// `git pull` without rebase: both sides of that merge are the set's own,
+/// so every commit is kept.
+#[test]
+fn a_replay_past_a_pull_merge_keeps_both_sides() {
+    let w = World::new();
+    let repo = w.trunk.join("pull");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "-b", "main"]);
+    let commit = |file: &str, content: &str| {
+        std::fs::write(repo.join(file), content).unwrap();
+        git(&repo, &["add", file]);
+        git(&repo, &["commit", "--quiet", "-m", file]);
+    };
+    commit("README", "app\n");
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["checkout", "--quiet", "-b", "pushed"]);
+    commit("a.txt", "a\n");
+    git(&repo, &["checkout", "--quiet", "-b", "local"]);
+    commit("l.txt", "l\n");
+    git(&repo, &["checkout", "--quiet", "pushed"]);
+    commit("r.txt", "r\n");
+    git(&repo, &["checkout", "--quiet", "local"]);
+    git(&repo, &["merge", "--quiet", "--no-edit", "pushed"]);
+    let tip = git(&repo, &["rev-parse", "HEAD"]);
+
+    let picks = crate::git::Git::new(&repo).replayable(&base, &tip, "the set").unwrap();
+    let mut subjects: Vec<String> = picks.iter().map(|c| git(&repo, &["log", "-1", "--format=%s", c])).collect();
+    subjects.sort();
+    assert_eq!(subjects, ["a.txt", "l.txt", "r.txt"]);
+}
+
+/// Main merged in cleanly, then a fix pushed by someone else: the merge
+/// only brought main in, so a replay leaves it out and keeps the set's own
+/// commits, each with who wrote it.
+#[test]
+fn a_replay_past_a_clean_merge_keeps_the_commits() {
+    let w = World::new();
+    let repo = w.trunk.join("keep");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "-b", "main"]);
+    let commit = |file: &str, content: &str, author: &str| {
+        std::fs::write(repo.join(file), content).unwrap();
+        git(&repo, &["add", file]);
+        git(&repo, &["commit", "--quiet", "-m", file, &format!("--author={author} <{author}@example.com>")]);
+    };
+    commit("README", "app\n", "agent");
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["checkout", "--quiet", "-b", "set"]);
+    commit("own.txt", "own\n", "agent");
+    git(&repo, &["checkout", "--quiet", "main"]);
+    commit("m.txt", "main's\n", "other");
+    git(&repo, &["checkout", "--quiet", "set"]);
+    git(&repo, &["merge", "--quiet", "--no-edit", "main"]);
+    commit("m.txt", "main's, fixed\n", "reviewer");
+    let tip = git(&repo, &["rev-parse", "HEAD"]);
+
+    let picks = crate::git::Git::new(&repo).replayable(&base, &tip, "the set").unwrap();
+    let authors: Vec<String> = picks.iter().map(|c| git(&repo, &["log", "-1", "--format=%an %s", c])).collect();
+    assert_eq!(authors, ["agent own.txt", "reviewer m.txt"]);
 }
 
 /// A set's branch rewritten on origin by someone else parks the set. The

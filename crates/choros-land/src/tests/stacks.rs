@@ -774,3 +774,28 @@ fn unpublishing_the_top_of_a_stack_lets_its_deps_change() {
     let (_, body, _) = w.forge.pr_text(w.pr(3));
     assert!(body.starts_with(&format!("Replaces #{three}")), "{body}");
 }
+
+/// A PR with main merged into it and a reviewer's fix on top is unpublished
+/// to wait on another set. The merge only brought main in, so the set is
+/// rebuilt from its own commits: the fix is still a commit of its own.
+#[test]
+fn unpublishing_a_pr_with_main_merged_in_keeps_its_commits() {
+    let w = World::new();
+    let ws = w.workspace("ws");
+    w.commit(&ws, "a.txt", "a\n");
+    w.land_on_head(&ws).unwrap();
+    let other = w.workspace("other");
+    w.commit(&other, "b.txt", "b\n");
+    w.land_with(&other, Some(vec![]), None).unwrap();
+    w.push_to_main("m.txt", "m\n");
+    w.merge_into(1, "main", &[]);
+    w.push_fix(1, "a.txt", "a, fixed\n");
+    w.pass();
+
+    crate::admin::set_deps(&w.env(), &w.queue(), 1, vec![Dep::Set(2)], true).unwrap();
+
+    let st = w.state();
+    let log = git(&w.origin, &["log", "--format=%s", &format!("{}..{}", st.sets[&1].base_sha, st.sets[&1].tip)]);
+    assert_eq!(log, "review fix a.txt\nwrite a.txt");
+    assert_eq!(w.file_at(&st.sets[&1].tip, "b.txt").as_deref(), Some("b\n"));
+}

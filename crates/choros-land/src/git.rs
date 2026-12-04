@@ -125,31 +125,93 @@ impl Git {
         Ok(out.lines().map(str::to_string).collect())
     }
 
-    /// What a replay of `base..tip` cherry-picks: its commits, oldest first;
-    /// or, when merges are among them, one commit of the whole change, named
-    /// `message`. A merge can't be picked, and what it settled or added
-    /// would be lost if it were left out. The change is taken against
-    /// `base` with what the merges brought in (the set below, main) already
-    /// in it, so that is not replayed as the set's own.
+    /// What a replay of `base..tip` cherry-picks: its commits, oldest first.
+    /// Merges that only brought something in (main, the set below) and
+    /// settled nothing are left out, as the new base brings that in again,
+    /// so the set keeps its own commits and who wrote them. A merge that
+    /// settled a conflict or added work can't be picked and can't be left
+    /// out, so then it is one commit of the whole change, named `message`,
+    /// taken against `base` with what the merges brought in already in it,
+    /// so that is not replayed as the set's own.
     pub fn replayable(&self, base: &str, tip: &str, message: &str) -> Result<Vec<String>> {
         if !self.has_merges(base, tip)? {
             return self.commits(base, tip);
         }
         let mut from = base.to_string();
         let parents = self.run(&["rev-list", "--merges", "--reverse", "--format=%P", "--no-commit-header", &format!("{base}..{tip}")])?;
-        for brought in parents.lines().flat_map(|l| l.split_whitespace().skip(1)) {
-            if self.is_ancestor(brought, &from)? {
-                continue;
-            }
+        for line in parents.lines() {
+            let mut ps = line.split_whitespace();
+            let first = ps.next().unwrap_or_default();
+            for brought in ps {
+                if self.is_ancestor(brought, &from)? || self.forked_inside(base, first, brought)? {
+                    continue;
+                }
             let out = self.output(&["merge-tree", "--write-tree", "--no-messages", &from, brought])?;
             if !out.status.success() {
                 return Err(eyre!("{message}: can't tell its own work from what its merges brought in ({brought:.12})"));
             }
-            let tree = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            from = self.run(&["commit-tree", &tree, "-p", &from, "-p", brought, "-m", "what its merges brought in"])?;
+                let tree = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                from = self.run(&["commit-tree", &tree, "-p", &from, "-p", brought, "-m", "what its merges brought in"])?;
+            }
+        }
+        if let Some(own) = self.own_past_clean_merges(base, tip)?
+            && self.picks_make(&from, &own, tip)?
+        {
+            return Ok(own);
         }
         let tree = format!("{tip}^{{tree}}");
         Ok(vec![self.run(&["commit-tree", &tree, "-p", &from, "-m", message])?])
+    }
+
+    /// `base..tip`'s own commits, oldest first, if each of its merges is of
+    /// two parents and is just what git makes of them; else `None`.
+    fn own_past_clean_merges(&self, base: &str, tip: &str) -> Result<Option<Vec<String>>> {
+        let merges = self.run(&["rev-list", "--merges", "--format=%T %P", "--no-commit-header", &format!("{base}..{tip}")])?;
+        let mut not = vec![format!("^{base}")];
+        for line in merges.lines() {
+            let [tree, first, brought] = line.split_whitespace().collect::<Vec<_>>()[..] else { return Ok(None) };
+            let out = self.output(&["merge-tree", "--write-tree", "--no-messages", first, brought])?;
+            if !out.status.success() || String::from_utf8_lossy(&out.stdout).trim() != tree {
+                return Ok(None);
+            }
+            if !self.forked_inside(base, first, brought)? {
+                not.push(format!("^{brought}"));
+            }
+        }
+        let mut args = vec!["rev-list", "--reverse", "--no-merges", tip];
+        args.extend(not.iter().map(String::as_str));
+        let own: Vec<String> = self.run(&args)?.lines().map(str::to_string).collect();
+        // Commits not grown from base are someone else's: older copies of
+        // the set below's, from before it was rewritten under this one.
+        let range = format!("{base}..{tip}");
+        let mut grown = vec!["rev-list", "--count", "--no-merges", "--ancestry-path", range.as_str()];
+        grown.extend(not[1..].iter().map(String::as_str));
+        if self.run(&grown)?.trim() != own.len().to_string() {
+            return Ok(None);
+        }
+        Ok(Some(own))
+    }
+
+    /// Whether a merge's two sides parted after `base`: both are the set's
+    /// own work, as a `git pull` without rebase leaves it, and neither was
+    /// brought in.
+    fn forked_inside(&self, base: &str, first: &str, brought: &str) -> Result<bool> {
+        let out = self.output(&["merge-base", first, brought])?;
+        if !out.status.success() {
+            return Ok(false);
+        }
+        Ok(!self.is_ancestor(String::from_utf8_lossy(&out.stdout).trim(), base)?)
+    }
+
+    /// Whether picking `own` onto `from` ends where `tip` is, so that
+    /// nothing a merge brought in is taken for the set's own work or lost.
+    fn picks_make(&self, from: &str, own: &[String], tip: &str) -> Result<bool> {
+        let mut at = from.to_string();
+        for c in own {
+            let Some(tree) = self.replay_tree(&format!("{c}^"), c, &at)? else { return Ok(false) };
+            at = self.run(&["commit-tree", &tree, "-p", &at, "-m", "pick"])?;
+        }
+        Ok(self.tree(&at)? == self.tree(tip)?)
     }
 
     /// Who wrote the commits `tip` has and none of `not` do, each named once.
